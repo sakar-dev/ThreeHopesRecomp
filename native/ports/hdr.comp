@@ -1,0 +1,78 @@
+#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0) uniform texture2D finalFrame;
+layout(binding=1) uniform sampler linearClamp;
+layout(binding=2,rgba16f) writeonly uniform image2D outputFrame;
+layout(binding=3) uniform texture2D beforeHud;
+layout(binding=4) uniform texture2D lighting;
+layout(push_constant) uniform Display {
+    float peak;
+    float white;
+    float firstShadeGain;
+    float page;
+    vec2 sceneSize;
+    vec2 referenceSize;
+} display;
+
+float brightest(vec3 v) {return max(max(v.r,v.g),v.b);}
+const float firstShade=1.0/(255.0*12.92);
+float shadowGain(float level) {
+    // Scale the first shade above black. Beyond that, taper the offset
+    // back to zero without reversing the order of neighbouring shades.
+    if (level<=firstShade) return display.firstShadeGain;
+    float fade=1.0-smoothstep(firstShade,0.035,level);
+    return 1.0+(display.firstShadeGain-1.0)*(firstShade/level)*fade;
+}
+float lightAt(vec2 pixel) {
+    vec2 p=clamp(pixel,vec2(0.5),display.sceneSize-0.5);
+    float v=brightest(textureLod(sampler2D(lighting,linearClamp),p/vec2(textureSize(sampler2D(lighting,linearClamp),0)),0).rgb);
+    return isnan(v)||isinf(v) ? 0.0 : v;
+}
+vec3 mapScene(vec3 rgb,vec2 uv) {
+    float level=brightest(rgb);
+    vec3 base=rgb*display.white*shadowGain(level);
+    if (level<0.24 || display.sceneSize.x==0.0) return base;
+    // The guest retains the graded scene before the HUD enlargement. Suppress
+    // highlight expansion wherever the game has drawn text or overlays.
+    vec2 p=clamp(uv*display.referenceSize,vec2(0.5),display.referenceSize-0.5);
+    vec3 ref=textureLod(sampler2D(beforeHud,linearClamp),p/vec2(textureSize(sampler2D(beforeHud,linearClamp),0)),0).rgb;
+    float mask=1.0-smoothstep(0.008,0.065,brightest(abs(ref-rgb)));
+    if (mask<=0.0) return base;
+    // Exposure varies by orders of magnitude across maps. Use relative
+    // radiance for local highlights, retaining the game's grade and hue.
+    vec2 q=uv*display.sceneSize;
+    float center=lightAt(q);
+    vec2 d=vec2(4.0,0.0);
+    float surround=0.25*(lightAt(q+d)+lightAt(q-d)+lightAt(q+d.yx)+lightAt(q-d.yx));
+    float detail=smoothstep(1.0,4.0,center/max(surround,1e-6));
+    // Keep broad bright surfaces close to paper white, especially on high
+    // peak displays. Reserve the rest of the headroom for local highlights.
+    float range=display.peak-display.white;
+    float broad=min(0.35*range,0.5*display.white);
+    float extra=mix(broad,range,detail)*smoothstep(0.24,1.0,level)*mask;
+    return base+rgb*(extra/level);
+}
+void main() {
+    ivec2 pos=ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size=imageSize(outputFrame);
+    if (any(greaterThanEqual(pos,size))) return;
+    vec3 rgb=texelFetch(sampler2D(finalFrame,linearClamp),pos,0).rgb;
+    vec3 nits;
+    if (display.page>0.0) {
+        // Keep the surround steady and dim the instructions for the black test.
+        nits=rgb*display.white*(display.page==3.0 ? 0.15 : 1.0);
+        ivec2 cell=pos-ivec2(size.x/2-300,300);
+        if (all(greaterThanEqual(cell,ivec2(0))) && all(lessThan(cell,ivec2(600,360)))) {
+            bool high=((cell.x/60+cell.y/60)%2)==0;
+            // The clipping reference intentionally exceeds the selected peak.
+            float testNits=display.page==1.0 ? display.peak*(high?1.3:1.0) :
+                        display.page==2.0 ? display.white :
+                        (high?firstShade*display.white*shadowGain(firstShade):0.0);
+            nits=vec3(testNits);
+        }
+    } else {
+        nits=mapScene(rgb,(vec2(pos)+0.5)/vec2(size));
+    }
+    // Windows Advanced Color: linear Rec.709 primaries, 1.0 scRGB = 80 cd/m².
+    imageStore(outputFrame,pos,vec4(nits/80.0,1.0));
+}

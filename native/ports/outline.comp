@@ -1,0 +1,19 @@
+#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0) uniform texture2D strokes;
+layout(binding=1) uniform sampler pointClamp;
+layout(binding=2,rgba16f) uniform writeonly image2D dest;
+void main(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy),size=imageSize(dest);
+    if(any(greaterThanEqual(p,size)))return;
+    // The outline layer contains straight-alpha HDR ink. Filter coverage
+    // separately so clear black texels cannot darken the stroke color.
+    vec4 sum=vec4(0);
+    for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+        ivec2 q=clamp(p+ivec2(x,y),ivec2(0),size-1);
+        vec4 c=texelFetch(sampler2D(strokes,pointClamp),q,0);
+        float weight=(x==0?.68:.16)*(y==0?.68:.16);
+        sum+=vec4(c.rgb,1)*c.a*weight;
+    }
+    imageStore(dest,p,vec4(sum.rgb/max(sum.a,.00001),sum.a));
+}

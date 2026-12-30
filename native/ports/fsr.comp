@@ -1,0 +1,43 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define A_GPU 1
+#define A_GLSL 1
+#include "ffx_a.h"
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0) uniform texture2D inputImage;
+layout(set=0,binding=1) uniform sampler linearClamp;
+layout(set=0,binding=2,rgba8) uniform writeonly image2D outputImage;
+#define sourceTex sampler2D(inputImage,linearClamp)
+#ifdef SHARPEN
+#define FSR_RCAS_F 1
+#else
+#define FSR_EASU_F 1
+#endif
+#include "ffx_fsr1.h"
+#ifdef SHARPEN
+vec4 FsrRcasLoadF(ivec2 p) {
+    return texelFetch(sourceTex,clamp(p,ivec2(0),textureSize(sourceTex,0)-1),0);
+}
+void FsrRcasInputF(inout float r, inout float g, inout float b) {}
+#else
+vec4 FsrEasuRF(vec2 p) { return textureGather(sourceTex,p,0); }
+vec4 FsrEasuGF(vec2 p) { return textureGather(sourceTex,p,1); }
+vec4 FsrEasuBF(vec2 p) { return textureGather(sourceTex,p,2); }
+#endif
+void main(){
+    uvec2 p=gl_GlobalInvocationID.xy;
+    ivec2 dst=imageSize(outputImage);
+    if(any(greaterThanEqual(p,uvec2(dst)))) return;
+    vec3 color;
+    uvec4 con;
+#ifdef SHARPEN
+    FsrRcasCon(con,0.5);
+    FsrRcasF(color.r,color.g,color.b,p,con);
+#else
+    vec2 src=vec2(textureSize(sourceTex,0));
+    uvec4 c1,c2,c3;
+    FsrEasuCon(con,c1,c2,c3,src.x,src.y,src.x,src.y,float(dst.x),float(dst.y));
+    FsrEasuF(color,p,con,c1,c2,c3);
+#endif
+    imageStore(outputImage,ivec2(p),vec4(color,1.0));
+}
